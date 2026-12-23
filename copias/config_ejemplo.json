@@ -1,0 +1,21 @@
+{
+  "_LEEME": "Copias de seguridad v2.9. No hace falta tocar este archivo: al abrir el programa, el asistente pide la dirección del TrueNAS, tu usuario y contraseña, dónde guardar y qué copiar. Lo que elijas se guarda en config.json, en esta misma carpeta; al actualizar el programa en la misma carpeta, config.json no se toca. Opciones finas: «Ajustes» y «Detalles».",
+  "modo": "sencillo",
+  "centro": {
+    "direcciones": [],
+    "recurso": "",
+    "carpeta": ""
+  },
+  "recursos_reservados": [],
+  "volumenes_veracrypt": [],
+  "montar_al_abrir": false,
+  "desmontar_todo_veracrypt_al_cerrar": true,
+  "max_borrar_porcentaje": 10,
+  "freno_minimo_archivos": 20,
+  "avisar_si_mas_de_dias": 15,
+  "versiones_guardar_anios": 0,
+  "no_saturar": false,
+  "no_saturar_porcentaje": 70,
+  "hora_automatica": "13:00",
+  "trabajos": []
+}

@@ -1,0 +1,8 @@
+__pycache__/
+build/
+salida/
+copias/rclone.exe
+copias/*.msi
+copias/config.json
+copias/config_inicial.json
+instalada.txt
