@@ -691,6 +691,10 @@ class Buscador(_Base):
             self.avisar("Buscar", "Elige un archivo de la lista.")
             return None, None, None
         lec = next((l for l in self.lectores if l.nombre == d["aparato"]), None)
+        if d.get("perdida"):
+            self.avisar("Buscar", "Esa versión ya no se guarda: es de una fecha intermedia y, de cada mes (o semestre) "
+                        "pasado, se queda una sola. Prueba con una fecha anterior del mismo archivo.")
+            return None, None, None
         if d.get("e") in ("c", "b") and d.get("v"):
             # versión ANTERIOR: la copia la movió a _versiones/<sello>/<carpeta>/<ruta>
             dentro = f"_versiones/{d['v']}/{d['trabajo']}/{d['r']}"
@@ -972,7 +976,7 @@ class BarraTiempo(_Base):
 class Ajustes(_Base):
     """v2.9: página con tarjetas y desplazamiento, pie fijo con «Cerrar». Tarjeta nueva «Contraseñas guardadas»: cada contraseña con su nombre, para qué es, si está guardada y
     «Cambiar» / «Borrar»; y «Borrar todas»."""
-    TEXTO_ANIOS = {0: "Para siempre", 1: "1 año", 2: "2 años", 5: "5 años"}
+    TEXTO_ANIOS = {0: "Para siempre", "escalonado": "Escalonado", 1: "1 año", 2: "2 años", 5: "5 años"}
 
     def __init__(self, app):
         px = tema.px
@@ -1120,10 +1124,17 @@ class Ajustes(_Base):
         cb6.pack(side="left", padx=px(6))
         cb6.bind("<<ComboboxSelected>>", lambda e: self.cambiar_versiones())
         cb6.bind("<MouseWheel>", lambda e: (self.lienzo.yview_scroll(int(-e.delta / 120), "units"), "break")[1])
-        ttk.Label(t6, text="«Para siempre» (recomendado): nunca se borra nada solo. Con un plazo, al acabar cada copia se "
+        ttk.Label(t6, text="«Para siempre» (recomendado): nunca se borra nada solo. «Escalonado»: todas las del último mes, "
+                  "una al mes durante 6 meses y una cada 6 meses para siempre. Con un plazo, al acabar cada copia se "
                   "borran del TrueNAS las versiones más viejas que ese plazo (y dejan de salir en la barra de tiempo). "
                   "Para quitar algo concreto: «Ver mis copias» › «Borrar de la copia».",
                   style="Sub.TLabel", wraplength=px(640), justify="left").pack(anchor="w", pady=(px(4), 0))
+
+        fila6b = ttk.Frame(t6)
+        fila6b.pack(anchor="w", pady=(px(8), 0))
+        self.var_verif = tk.BooleanVar(value=bool(int(app.config.get("verificar_todo_cada_dias", 0) or 0)))
+        ttk.Checkbutton(fila6b, text="Comprobar cada vez solo lo nuevo, y la copia entera una vez al mes (más rápido)",
+                        variable=self.var_verif, command=self.cambiar_verificacion).pack(side="left")
 
         # --- volúmenes VeraCrypt ---
         try:
@@ -1183,7 +1194,15 @@ class Ajustes(_Base):
         nuevo = next((k for k, t in self.TEXTO_ANIOS.items() if t == self.var_versiones.get()), 0)
         if nuevo == antes:
             return
-        if nuevo and (not antes or nuevo < antes):
+        if nuevo == "escalonado":
+            if not self.preguntar("Versiones antiguas",
+                                  "Desde ahora, al acabar cada copia se quedan en el TrueNAS todas las versiones del último "
+                                  "mes, una al mes durante 6 meses y una cada 6 meses para siempre. Las intermedias se "
+                                  "quitan y no se pueden recuperar.\n\n¿Seguro?"):
+                self.var_versiones.set(self.TEXTO_ANIOS[antes])
+                self.estado("No se ha cambiado nada.")
+                return
+        elif nuevo and (not antes or antes == "escalonado" or nuevo < antes):
             if not self.preguntar("Versiones antiguas",
                                   f"Desde ahora, al acabar cada copia se BORRARÁN del TrueNAS las versiones antiguas de más "
                                   f"de {self.TEXTO_ANIOS[nuevo]} (lo que cambiaste o borraste hace más de ese tiempo). "
@@ -1195,7 +1214,15 @@ class Ajustes(_Base):
         self.app.config["versiones_guardar_anios"] = nuevo
         _app.escribir_config(self.app.config)
         self.estado("Las versiones antiguas se guardan para siempre." if not nuevo else
+                    "Versiones escalonadas: último mes, una al mes y una cada 6 meses." if nuevo == "escalonado" else
                     f"Se guardan {self.TEXTO_ANIOS[nuevo]}; lo más viejo se borra al acabar cada copia.", "bien")
+
+    def cambiar_verificacion(self):
+        import sys as _sys
+        self.app.config["verificar_todo_cada_dias"] = 30 if self.var_verif.get() else 0
+        _sys.modules[type(self.app).__module__].escribir_config(self.app.config)
+        self.estado("Se comprueba lo nuevo en cada copia y todo una vez al mes." if self.var_verif.get() else
+                    "Se comprueba la copia entera cada vez.", "bien")
 
     def cambiar_plazo(self):
         import sys as _sys

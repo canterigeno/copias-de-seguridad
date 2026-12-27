@@ -34,6 +34,7 @@ RE_FICHERO = re.compile(r"^(?:(.*)/)?(foto|cambios)_(\d{4}-\d\d-\d\d_\d{6})\.jso
 # v2.6 (parte 3): _catalogo/eliminado_<sello>.jsonl.gz en la RAÍZ del catálogo (las apps viejas no lo leen y no les
 # estorba). Líneas: {"tipo": "manual", "trabajo": carpeta, "r": ruta, "dir": bool, "fecha": ISO}  («Borrar de la copia»)
 #                   {"tipo": "caducado", "v": sello de _versiones, "fecha": ISO}            (plazo de versiones elegido)
+#                   {"tipo": "fusionado", "v": sello quitado, "a": sello donde se juntó, "fecha": ISO}   (v2.16, escalonado)
 RE_ELIMINADO = re.compile(r"^eliminado_(\d{4}-\d\d-\d\d_\d{6})\.jsonl\.gz$")
 
 
@@ -159,6 +160,7 @@ class Lector:
             raise RuntimeError("No pude bajar el catálogo: " + (err.strip().splitlines() or ["?"])[-1][:200])
         self.trabajos = {}
         self.manuales, self.caducadas = [], set()   # v2.6
+        self.fusionadas, self._tocado = {}, {}      # v2.16
         for raiz, _d, fs in os.walk(self.cache):
             for f in fs:
                 rel = os.path.relpath(os.path.join(raiz, f), self.cache).replace("\\", "/")
@@ -179,11 +181,14 @@ class Lector:
                             self.manuales.append((me.group(1), (d.get("trabajo") or "").strip("/"), d["r"].strip("/")))
                         elif d.get("tipo") == "caducado" and d.get("v"):
                             self.caducadas.add(d["v"])
+                        elif d.get("tipo") == "fusionado" and d.get("v") and d.get("a"):
+                            self.fusionadas[d["v"]] = d["a"]
                     continue
                 m = RE_FICHERO.match(rel)
                 if m:
                     t = self.trabajos.setdefault(m.group(1) or "", {"fotos": [], "cambios": []})
                     t["fotos" if m.group(2) == "foto" else "cambios"].append(m.group(3))
+        self.caducadas -= set(self.fusionadas)      # las fusionadas se resuelven con «donde_esta_version»
         for t in self.trabajos.values():
             t["fotos"].sort()
             t["cambios"].sort()
@@ -223,6 +228,30 @@ class Lector:
                 x.pop("_s", None)
         return est
 
+    def donde_esta_version(self, trabajo, r, v):
+        """v2.16: en qué _versiones/<sello> está HOY lo que la pasada «v» guardó de «r», o None si ya no existe. Al
+        juntar varias pasadas en una, de cada archivo se queda solo lo de la más antigua."""
+        fus = getattr(self, "fusionadas", {})
+
+        def raiz(s):
+            vistos = set()
+            while s in fus and s not in vistos:
+                vistos.add(s)
+                s = fus[s]
+            return s
+        if v in getattr(self, "caducadas", ()):
+            return None
+        if v not in fus:
+            return v
+        fin = raiz(v)
+        for s in (self.trabajos.get(trabajo) or {"cambios": []})["cambios"]:
+            if s < v and (s == fin or (s in fus and raiz(s) == fin)):
+                if (trabajo, s) not in self._tocado:
+                    self._tocado[(trabajo, s)] = {d["r"] for d in self._leer(trabajo, "cambios", s) if d.get("e") in "cb"}
+                if r in self._tocado[(trabajo, s)]:
+                    return None
+        return None if fin in self.caducadas else fin
+
     def ubicaciones(self, trabajo, hasta):
         """v2.5 BARRA DE TIEMPO: el aparato tal como estaba en la pasada «hasta» y DÓNDE está hoy cada archivo con
         el contenido de ese día. Si después de «hasta» el archivo se cambió o se borró, la copia movió esa versión a
@@ -231,20 +260,23 @@ class Lector:
         est = self.estado(trabajo, hasta)
         t = self.trabajos.get(trabajo) or {"cambios": []}
         res = {r: dict(x, donde=f"{trabajo}/{r}", version="") for r, x in est.items()}
-        pendientes = set(res)
+        pendientes, perdidos = set(res), []
         for s in t["cambios"]:
             if s <= hasta or not pendientes:
                 continue
             for d in self._leer(trabajo, "cambios", s):
                 r = d["r"]
                 if r in pendientes and d.get("e") in ("c", "b"):
-                    v = d.get("v") or s
+                    v0 = d.get("v") or s
+                    v = self.donde_esta_version(trabajo, r, v0)
+                    if v is None:
+                        perdidos.append(r)
+                        v = v0
                     res[r]["donde"] = f"{NOMBRE_VERSIONES}/{v}/{trabajo}/{r}"
                     res[r]["version"] = v
                     pendientes.discard(r)
         # v2.6: si esa versión ya caducó (plazo de versiones elegido en Ajustes), ese contenido ya no existe
-        caducadas = getattr(self, "caducadas", set())
-        self.ultimos_caducados = [r for r, x in res.items() if x["version"] and x["version"] in caducadas]
+        self.ultimos_caducados = perdidos
         for r in self.ultimos_caducados:
             del res[r]
         return res
@@ -255,6 +287,9 @@ class Lector:
             for d in self._leer(trabajo, "cambios", s):
                 if getattr(self, "manuales", None) and self.borrado_a_mano(trabajo, d["r"], s):
                     continue   # v2.6: borrado a mano de la copia → fuera también del historial
+                if d.get("v") and d["v"] in getattr(self, "fusionadas", {}):
+                    v = self.donde_esta_version(trabajo, d["r"], d["v"])
+                    d = dict(d, v=v or d["v"], perdida=v is None)
                 yield s, d
 
 

@@ -22,7 +22,7 @@ import sistema
 import tema
 import veracrypt
 
-VERSION = "2.15.1"
+VERSION = "2.16.1"
 CARPETA_PROGRAMA = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 # v2.14: la versión INSTALADA (instalador, en «Archivos de programa»,
 # donde no se puede escribir) lleva «instalada.txt» junto al .exe y guarda config.json en la carpeta de datos del
@@ -65,7 +65,21 @@ def cargar_config():
             with open(RUTA_CONFIG, "w", encoding="utf-8") as out:
                 json.dump({"modo": "sencillo", "centro": {}, "trabajos": []}, out)
     with open(RUTA_CONFIG, encoding="utf-8") as fh:
-        return json.load(fh)
+        return quitar_direcciones_retiradas(json.load(fh))
+
+
+# v2.15.3: la red ZeroTier antigua ya no existe; su dirección solo estorbaba (espera y mensaje de error).
+DIRECCIONES_RETIRADAS = {"10.128.56.14"}
+
+
+def quitar_direcciones_retiradas(config):
+    """Quita las direcciones retiradas de lo guardado, solo si queda alguna otra (nunca deja el destino vacío)."""
+    centro = config.get("centro") or {}
+    dirs = centro.get("direcciones") or []
+    quedan = [d for d in dirs if conexion.limpiar_direccion(d) not in DIRECCIONES_RETIRADAS]
+    if quedan and len(quedan) < len(dirs):
+        centro["direcciones"] = quedan
+    return config
 
 
 def escribir_config(config):
@@ -473,7 +487,15 @@ def _despues_de_lista(mot, trabajos, ok, frenados, errores, registro):
     # v2.6: las versiones antiguas se guardan PARA SIEMPRE salvo que el usuario elija un plazo en Ajustes. La clave vieja
     # «borrar_versiones_de_mas_de_dias» (180/365 de fábrica, nunca elegida) ya NO se usa.
     anios = anios_versiones_config(mot.config)
-    if anios and not mot.cancelado and not errores:
+    if anios == "escalonado" and not mot.cancelado and not errores and not frenados:
+        try:
+            quitadas, zips = mot.escalonar_versiones()
+            if quitadas or zips:
+                registro(f"Versiones escalonadas: {len(quitadas)} intermedia(s) juntada(s) con la anterior"
+                         + (f" y {zips} ZIP de nombres largos quitado(s)" if zips else "") + ".")
+        except Exception as e:
+            registro(f"No pude escalonar las versiones: {e}")
+    elif anios and not mot.cancelado and not errores:
         try:
             b = mot.caducar_versiones(anios)
             if b:
@@ -485,6 +507,8 @@ def _despues_de_lista(mot, trabajos, ok, frenados, errores, registro):
 
 def anios_versiones_config(config):
     """v2.6: 0 = para siempre (por defecto); 1, 2 o 5 = años elegidos en Ajustes."""
+    if config.get("versiones_guardar_anios") == "escalonado":   # v2.16
+        return "escalonado"
     try:
         v = int(config.get("versiones_guardar_anios", 0) or 0)
     except Exception:

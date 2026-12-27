@@ -136,6 +136,19 @@ def planificar(config, estado, trabajo, sesion):
     return p, o, d
 
 
+def carpeta_pen_por_crear(trabajo, plan, o, d):
+    """2.16.1: la carpeta del pen que se puede crear (preguntando), o None. Solo si el pen SÍ está puesto, el lado
+    del PC existe y el único freno es que falta esa carpeta."""
+    if not (trabajo.get("pen") and plan.modo == "dos_sentidos" and o and d and os.path.isdir(o)):
+        return None
+    if len(plan.frenos) != 1 or not plan.frenos[0][0].startswith("El otro lado «"):
+        return None
+    raiz = os.path.splitdrive(os.path.abspath(d))[0] + "\\"
+    if os.path.exists(d) or not os.path.isdir(raiz):
+        return None
+    return d
+
+
 def apuntar_hecho(estado, trabajo, plan, resultado, sesion):
     ahora = datetime.datetime.now().isoformat(timespec="seconds")
     estado.setdefault("ultimas", {})[trabajo["nombre"]] = {"fecha": ahora, "ok": resultado["ok"],
@@ -275,9 +288,33 @@ def letra_en_uso_por_otro(config, letra, nombre=None):
     return None
 
 
+def letras_de_disco():
+    """Letras de discos de este PC (USB y fijos) que no son de red ni volúmenes VeraCrypt montados."""
+    if os.name != "nt":
+        return []
+    import ctypes
+    k = ctypes.windll.kernel32
+    mascara = k.GetLogicalDrives()
+    letras = [chr(65 + i) for i in range(26) if mascara >> i & 1]
+    return [L for L in letras if k.GetDriveTypeW(L + ":\\") in (2, 3) and not veracrypt.es_veracrypt(L)]
+
+
+def en_otra_letra(ruta, letras=None):
+    """2.16.1: Windows cambia la letra de un disco o pen. Busca el mismo «\\carpeta\\contenedor» en las demás letras.
+    Solo si aparece en UNA sola; con ninguna o varias devuelve '' (no se adivina)."""
+    unidad, resto = os.path.splitdrive(ruta or "")
+    if len(unidad) != 2 or unidad[1] != ":" or not resto.strip("\\/"):
+        return ""
+    hallados = [L + ":" + resto for L in (letras_de_disco() if letras is None else letras)
+                if L.upper() != unidad[0].upper() and os.path.isfile(L + ":" + resto)]
+    return hallados[0] if len(hallados) == 1 else ""
+
+
 def origen_para_montar(v):
     """El origen de HOY: contenedor tal cual; partición con huella → dónde está hoy (None si no aparece)."""
     o = v.get("origen", "")
+    if veracrypt.es_contenedor(o) and not os.path.isfile(o):
+        return en_otra_letra(o) or o
     if v.get("huella") and not veracrypt.es_contenedor(o):
         try:
             import buscar_vc
@@ -297,7 +334,7 @@ def presente(v):
     if veracrypt.montado(v.get("letra", "")):
         return True
     if veracrypt.es_contenedor(v["origen"]):
-        return os.path.isfile(v["origen"])
+        return os.path.isfile(origen_para_montar(v))
     if v.get("huella"):
         return origen_para_montar(v) is not None
     return None

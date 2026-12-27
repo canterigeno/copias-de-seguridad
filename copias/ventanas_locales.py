@@ -330,7 +330,30 @@ class Previa:
             return (nombre or real or ruta) + (f" ({real[:2]}{et})" if real else "")
         return n(self.trabajo["origen"], getattr(self, "o", None)), n(self.trabajo["destino"], getattr(self, "d", None))
 
+    def _ofrecer_carpeta_pen(self):
+        """2.16.1: falta la carpeta en el pen → preguntar; si dice que sí, se crea y se rehace la vista previa."""
+        d = locales.carpeta_pen_por_crear(self.trabajo, self.plan, getattr(self, "o", None), getattr(self, "d", None))
+        if not d or getattr(self, "preguntado_carpeta", False):
+            return False
+        self.preguntado_carpeta = True
+        if not messagebox.askyesno("Falta la carpeta en el pen",
+                                   f"El pen está puesto, pero no tiene la carpeta «{d}».\n\n¿La creo y sigo?",
+                                   parent=self.v):
+            return False
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError as e:
+            self.avisar("Falta la carpeta en el pen", f"No pude crear «{d}»: {e}")
+            return False
+        self.app.log(f"Creada la carpeta «{d}» en el pen.")
+        self.hecho = False
+        threading.Thread(target=self._planificar, daemon=True).start()
+        self._mirar()
+        return True
+
     def _pintar(self):
+        if self._ofrecer_carpeta_pen():
+            return
         p = self.plan
         no, nd = self._nombres()
         self.lbl_resumen.config(text="\n".join(p.resumen(no, nd) + p.avisos))

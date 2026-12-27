@@ -269,7 +269,9 @@ class Motor:
                 "total_archivos": s.get("totalChecks" if verif else "totalTransfers", 0),
                 "velocidad": s.get("speed", 0) or 0, "eta": s.get("eta")}
 
-    def _rclone(self, args, permitir_codigos=(0,), fase=None):
+    MAX_LINEAS_REGISTRO = 5000   # v2.16: de ahí en adelante no se apunta archivo por archivo (sí avisos y errores)
+
+    def _rclone(self, args, permitir_codigos=(0,), fase=None, callado=False):
         if self._clave_ofuscada is None:
             raise RuntimeError("Programa bloqueado: vuelve a abrirlo con la contraseña.")
         orden = [self.rclone] + args
@@ -279,7 +281,7 @@ class Motor:
         self.proceso = subprocess.Popen(orden, env=self._entorno(), stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                         errors="replace", creationflags=_sin_ventana())
-        salida = []
+        salida, n_info = [], 0
         for linea in self.proceso.stdout:
             linea = linea.rstrip()
             if fase and linea.startswith("{"):
@@ -297,8 +299,14 @@ class Motor:
                         f" ({j['object']})" if j.get("object") and j["object"] not in j.get("msg", "") else "")
                 except Exception:
                     pass
+            if fase and linea.startswith("INFO:"):
+                n_info += 1
+                if n_info > self.MAX_LINEAS_REGISTRO:
+                    if n_info == self.MAX_LINEAS_REGISTRO + 1:
+                        self.registro("  (muchos archivos: sigo sin apuntarlos uno a uno)")
+                    continue
             salida.append(linea)
-            if linea:
+            if linea and not (callado and ("NOTICE" in linea or "INFO" in linea)):
                 self.registro("  " + linea)
         codigo = self.proceso.wait()
         self.proceso = None
@@ -414,6 +422,9 @@ class Motor:
         max_borrar = int(trabajo.get("max_borrar_porcentaje", self.config.get("max_borrar_porcentaje", 10)))
         comunes = ["--color", "NEVER", "--filter-from", filtros,
                    "-v", "--retries", "3", "--low-level-retries", "10"] + limite
+        paralelo = int(self.config.get("transferencias", 0) or 0)
+        if paralelo:  # v2.16: carpetas con muchísimos archivos pequeños (sin elegir nada, lo de siempre: 4)
+            comunes += ["--transfers", str(min(paralelo, 32)), "--checkers", str(min(max(paralelo, 8), 32))]
         t0 = time.time()
         escritor = None
         try:
@@ -433,9 +444,19 @@ class Motor:
                                        max_borrar, forzar_borrados)
             else:
                 resumen = self._copia(origen, destino, version_centro, comunes, max_borrar, forzar_borrados)
+            nuevos = resumen.pop("_nuevos", None)
             if trabajo.get("verificar", True):
-                self.registro("Verificando (compara el contenido real con lo guardado cifrado)…")
-                self._verificar(origen, destino, filtros)
+                previo = (self.leer_estado().get(nombre) or {}).get("verificacion_completa")
+                if nuevos is not None and not self._toca_verificar_todo(previo):
+                    self.registro(f"Verificando lo que ha cambiado: {len(nuevos)} archivo(s) (la copia entera, cada "
+                                  f"{self.config['verificar_todo_cada_dias']} días; última: {previo[:10]})…")
+                    if nuevos:
+                        self._verificar(origen, destino, filtros, solo=nuevos)
+                    resumen["verificacion_completa"] = previo
+                else:
+                    self.registro("Verificando (compara el contenido real con lo guardado cifrado)…")
+                    self._verificar(origen, destino, filtros)
+                    resumen["verificacion_completa"] = datetime.datetime.now().isoformat(timespec="seconds")
                 resumen["verificado"] = True
             if largos:
                 resumen["nombres_largos"] = self._guardar_largos(largos, trabajo.get("carpeta_centro", nombre), sello)
@@ -518,20 +539,45 @@ class Motor:
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
-    def _verificar(self, origen, destino, filtros):
+    def _toca_verificar_todo(self, ultima):
+        """v2.16: ¿hay que volver a comprobar la copia ENTERA? Sí siempre, salvo que en Ajustes se haya elegido
+        «solo lo nuevo» y la última comprobación entera tenga menos de esos días."""
+        dias = int(self.config.get("verificar_todo_cada_dias", 0) or 0)
+        if not dias or not ultima:
+            return True
+        try:
+            return datetime.datetime.now() - datetime.datetime.fromisoformat(ultima) >= datetime.timedelta(days=dias)
+        except ValueError:
+            return True
+
+    def _verificar(self, origen, destino, filtros, solo=None):
         """v2.0.2: con usuario SMB (backend «smb» de rclone) el TrueNAS no da hashes y «cryptcheck» falla
         («does not support any hashes»). En ese caso se usa «check --download»: baja cada archivo, lo
         descifra en memoria y lo compara byte a byte con el original (más lento, igual de fiable).
         Con ruta UNC normal (backend local) sigue usándose cryptcheck."""
-        if self.usuario_centro:
-            self.registro("  (centro SMB sin hashes: verificación descargando y comparando byte a byte)")
-            self._rclone(["check", origen, destino, "--one-way", "--download", "--filter-from", filtros], fase="Verificando")
-        else:
-            self._rclone(["cryptcheck", origen, destino, "--one-way", "--filter-from", filtros], fase="Verificando")
+        reglas, lista = ["--filter-from", filtros], None
+        if solo is not None:   # v2.16: solo estos archivos
+            f = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8", newline="\n")
+            f.write("\n".join(solo) + "\n")
+            f.close()
+            lista = f.name
+            reglas = ["--files-from-raw", lista]
+        try:
+            if self.usuario_centro:
+                self.registro("  (centro SMB sin hashes: verificación descargando y comparando byte a byte)")
+                self._rclone(["check", origen, destino, "--one-way", "--download"] + reglas, fase="Verificando")
+            else:
+                self._rclone(["cryptcheck", origen, destino, "--one-way"] + reglas, fase="Verificando")
+        finally:
+            if lista:
+                try:
+                    os.unlink(lista)
+                except OSError:
+                    pass
 
     def _contar_borrados(self, args_prueba):
         """Hace un ensayo (--dry-run) y cuenta cuántos archivos se borrarían."""
-        _, salida = self._rclone(args_prueba + ["--dry-run", "-v"], permitir_codigos=(0, 1, 7))
+        _, salida = self._rclone(args_prueba + ["--dry-run", "-v"], permitir_codigos=(0, 1, 7), callado=True)
         borrados = sum(1 for l in salida.splitlines() if "Skipped delete" in l or "Skipped move" in l
                        or "would delete" in l.lower())
         return borrados
@@ -551,8 +597,22 @@ class Motor:
             if total and borrados > self.min_archivos_freno and borrados * 100 / total > max_borrar:
                 raise FrenoActivado(f"Esta copia movería a versiones {borrados} de {total} archivos "
                                     f"(> {max_borrar} %). Revisa el origen; si es correcto, pulsa «Forzar».")
-        self._rclone(args, fase="Copiando")
-        return {"tipo": "copia"}
+        nuevos = None
+        if int(self.config.get("verificar_todo_cada_dias", 0) or 0):
+            f = tempfile.NamedTemporaryFile(suffix=".txt", delete=False)
+            f.close()
+            try:
+                self._rclone(args + ["--combined", f.name], fase="Copiando")
+                # «+» no estaba en el TrueNAS, «*» era distinto
+                nuevos = [l[2:] for l in open(f.name, encoding="utf-8").read().split("\n") if l[:2] in ("+ ", "* ")]
+            finally:
+                try:
+                    os.unlink(f.name)
+                except OSError:
+                    pass
+        else:
+            self._rclone(args, fase="Copiando")
+        return {"tipo": "copia", "_nuevos": nuevos}
 
     def _bisync(self, trabajo, origen, destino, version_centro, sello, comunes, max_borrar, forzar):
         dir_bisync = os.path.join(self.dir_estado, "bisync")
@@ -670,6 +730,35 @@ class Motor:
                                         [{"tipo": "caducado", "v": v} for v in borradas])
         return borradas
 
+    def escalonar_versiones(self, ahora=None):
+        """v2.16: deja TODAS las versiones del último mes, una al mes hasta los 6 meses y una cada 6 meses para
+        siempre (ver escalones.py). Una versión que se quita no se borra sin más: lo que solo estaba en ella pasa a la
+        anterior que se queda, para que las fechas que se conservan se puedan recuperar ENTERAS."""
+        import escalones
+        ahora = ahora or datetime.datetime.now()
+        plan = escalones.plan(self.listar_versiones(""), ahora)
+        if plan and self.config.get("catalogo", True):
+            # primero se apunta y luego se mueve: si se corta a medias, la siguiente pasada termina el trabajo.
+            # «caducado» es para las apps que no conocen «fusionado» (móvil hasta la 1.3.5): no ofrecen esas fechas.
+            import catalogo
+            catalogo.escribir_eliminado(lambda p, r: self._rclone(["copyto", p, r, "-q"]), f"centro:{catalogo.CARPETA}",
+                                        [x for v, a in plan for x in ({"tipo": "caducado", "v": v},
+                                                                      {"tipo": "fusionado", "v": v, "a": a})])
+        for v, a in plan:
+            if self.cancelado:
+                break
+            de, para = f"centro:{NOMBRE_VERSIONES}/{v}", f"centro:{NOMBRE_VERSIONES}/{a}"
+            self._rclone(["move", de, para, "--ignore-existing", "-q"])
+            self._rclone(["purge", de, "-q"], permitir_codigos=(0, 3))
+        zips = 0
+        _, salida = self._rclone(["lsf", "-R", "--files-only", "centro:_nombres_largos", "-q"], permitir_codigos=(0, 3))
+        for ruta in escalones.zips_que_sobran([l.strip() for l in salida.splitlines() if l.strip()], ahora):
+            if self.cancelado:
+                break
+            self._rclone(["deletefile", f"centro:_nombres_largos/{ruta}", "-q"])
+            zips += 1
+        return [v for v, _a in plan], zips
+
     # ---------------- estado / panel ----------------
     def leer_estado(self):
         try:
@@ -680,6 +769,9 @@ class Motor:
 
     def guardar_estado(self, nombre, resumen):
         est = self.leer_estado()
+        vieja = (est.get(nombre) or {}).get("verificacion_completa")
+        if vieja and not resumen.get("verificacion_completa"):
+            resumen = dict(resumen, verificacion_completa=vieja)   # v2.16: una pasada fallida no pierde la fecha
         est[nombre] = resumen
         tmp = self.fichero_estado + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:

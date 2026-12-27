@@ -23,6 +23,7 @@ La copia automática (sin nadie delante) no trae nada: lo excluye todo y avisa c
 """
 import datetime
 import gzip
+import types
 import json
 import os
 import re
@@ -244,6 +245,13 @@ def revisar(mot, trabajo, origen, registro=print):
             os.unlink(filtros)
         except OSError:
             pass
+    # Lo quitado con «Borrar de la copia» después de la última copia no es un borrado hecho en el NAS:
+    # se saca de la lista anterior (como hace el catálogo) y esta pasada lo vuelve a copiar.
+    _c, ruta_lista = ruta_previa(mot, trabajo)
+    with gzip.open(ruta_lista, "rt", encoding="utf-8") as f:
+        sello = json.load(f).get("sello", "")
+    quitar = catalogo.Escritor._borrados_a_mano_desde(types.SimpleNamespace(m=mot, carpeta=carpeta.strip("/")), sello)
+    previa = {r: x for r, x in previa.items() if not any(catalogo.coincide(r, q) for q in quitar)}
     novs = clasificar(previa, nas, pc)
     for d in novs:
         d["trabajo"] = trabajo["nombre"]
