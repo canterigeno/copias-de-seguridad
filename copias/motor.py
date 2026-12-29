@@ -519,8 +519,36 @@ class Motor:
                           "van dentro de un ZIP en _nombres_largos (ver informe).")
         return archivos
 
-    def _guardar_largos(self, archivos, carpeta, sello):
+    def _fichero_largos(self):
+        return os.path.join(os.path.dirname(self.fichero_estado), "nombres_largos.json")
+
+    def _leer_largos(self):
+        try:
+            with open(self._fichero_largos(), encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            return {}
+
+    @staticmethod
+    def huella_largos(lineas):
+        return hashlib.sha256("\n".join(sorted(lineas)).encode("utf-8", "surrogatepass")).hexdigest()
+
+    def largos_sin_cambios(self, carpeta, huella):
+        """v2.18.2: True si el último ZIP de esta carpeta llevaba exactamente lo mismo y sigue en el NAS."""
+        previo = self._leer_largos().get(carpeta) or {}
+        if huella == "incompleto" or previo.get("huella") != huella or not previo.get("zip"):
+            return False
+        _, salida = self._rclone(["lsf", f"centro:_nombres_largos/{carpeta}/{previo['zip']}", "-q"],
+                                 permitir_codigos=(0, 3), callado=True)
+        return previo["zip"] in salida
+
+    def _guardar_largos(self, archivos, carpeta, sello, huella=None):
         import zipfile
+        if huella is None:
+            huella = self.huella_largos([f"{rel}\t{os.path.getsize(p)}\t{os.stat(p).st_mtime_ns}" for p, rel in archivos])
+        if self.largos_sin_cambios(carpeta, huella):
+            self.registro(f"Nombres largos sin cambios ({len(archivos)} archivos): vale el ZIP que ya está en el NAS.")
+            return len(archivos)
         d = tempfile.mkdtemp()
         z = os.path.join(d, f"{sello}.zip")
         with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -529,6 +557,12 @@ class Motor:
         self._rclone(["copyto", z, f"centro:_nombres_largos/{carpeta}/{sello}.zip", "-q"])
         self._verificar_un(z, f"centro:_nombres_largos/{carpeta}/{sello}.zip")
         shutil.rmtree(d, ignore_errors=True)
+        est = self._leer_largos()
+        est[carpeta] = {"huella": huella, "zip": f"{sello}.zip"}
+        tmp = self._fichero_largos() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(est, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, self._fichero_largos())
         return len(archivos)
 
     def _verificar_un(self, local, remoto):

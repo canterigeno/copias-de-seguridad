@@ -42,6 +42,13 @@ def lista(config):
     return list(config.get("tareas_programadas") or [])
 
 
+def restaurables(config):
+    """Las tareas con destino en el NAS, para «Restaurar»: [{"nombre", "carpeta_centro"}]."""
+    return [{"nombre": f"Tarea {t['nombre']}", "carpeta_centro": d["carpeta"].strip("\\/ ").replace("\\", "/")}
+            for t in lista(config) for d in t.get("destinos", [])
+            if d.get("tipo") == "nas" and (d.get("carpeta") or "").strip("\\/ ")]
+
+
 def buscar(tareas, nombre):
     return next((t for t in tareas if t["nombre"].lower() == (nombre or "").lower()), None)
 
@@ -236,6 +243,8 @@ def _a_carpeta(mot, tarea, destino, simular, registro):
     if unidad and not os.path.isdir(unidad + os.sep):
         raise TareaError(f"El disco {unidad} no está conectado.")
     fuente, flags = _origen(mot, tarea)
+    if tarea["origen"]["tipo"] == "drive":
+        _lista_drive(mot, fuente, flags, tarea)  # v2.18.2: vacío = freno, no «copiado»
     args = ["copy", fuente, ruta] + flags + _filtros(tarea) + _comunes(tarea, simular)
     args += ["--backup-dir", os.path.join(ruta, VERSIONES, _sello())]
     mot._rclone(args, fase="copiando")
@@ -248,14 +257,23 @@ def _a_carpeta(mot, tarea, destino, simular, registro):
     return "copiado y comprobado" + (" (sin contar documentos de Google)" if tarea["origen"]["tipo"] == "drive" else "")
 
 
-def _nombres_largos_drive(mot, fuente, flags, tarea):
-    codigo, salida, error = mot.rclone_simple(["lsf", fuente, "-R", "--files-only"] + flags + _filtros(tarea))
+def _lista_drive(mot, fuente, flags, tarea):
+    """[(ruta, línea con tamaño y fecha)] de lo que hay en Drive. Frena si está vacío."""
+    codigo, salida, error = mot.rclone_simple(["lsf", fuente, "-R", "--files-only", "--format", "pst",
+                                               "--separator", "\t"] + flags + _filtros(tarea))
     if codigo != 0:
         raise TareaError("No puedo leer Google Drive: " + error.strip()[-200:])
     lineas = [x for x in salida.splitlines() if x]
     if not lineas:
         raise motor.FrenoActivado("Google Drive aparece VACÍO: no se toca nada (freno de seguridad).")
-    return [x for x in lineas if any(len(n.encode("utf-8")) > LIMITE_NOMBRE_NAS for n in x.split("/"))]
+    return [(x.rsplit("\t", 2)[0], x) for x in lineas]
+
+
+def _nombres_largos_drive(mot, fuente, flags, tarea):
+    """(rutas de nombre demasiado largo, huella de su contenido)."""
+    largas = [(r, x) for r, x in _lista_drive(mot, fuente, flags, tarea)
+              if any(len(n.encode("utf-8")) > LIMITE_NOMBRE_NAS for n in r.split("/"))]
+    return [r for r, _x in largas], mot.huella_largos([x for _r, x in largas])
 
 
 def _a_nas(mot, tarea, destino, simular, registro):
@@ -274,7 +292,7 @@ def _a_nas(mot, tarea, destino, simular, registro):
                           "exclusiones_extra": ["/" + VERSIONES + "/**"] + list(tarea.get("excluir") or [])})
         return "copiado" + (" y verificado" if r.get("verificado") else "")
     fuente, flags = _drive(o)
-    largos = _nombres_largos_drive(mot, fuente, flags, tarea)
+    largos, huella = _nombres_largos_drive(mot, fuente, flags, tarea)
     saltar, lista = [], None
     if largos:
         # v2.18.1: las exclusiones van en un FICHERO; como argumentos no caben en la orden de Windows (WinError 206)
@@ -297,13 +315,16 @@ def _a_nas(mot, tarea, destino, simular, registro):
         extra = f"; {len(largos)} de nombre largo irían dentro de un ZIP" if largos else ""
         return "ensayo (no se ha escrito nada)" + extra
     if largos:
-        _zip_largos_drive(mot, fuente, flags, largos, carpeta, registro)
+        _zip_largos_drive(mot, fuente, flags, largos, huella, carpeta, registro)
     extra = f"; {len(largos)} de nombre largo dentro de un ZIP en _nombres_largos" if largos else ""
     return "copiado; tamaños comprobados (sin documentos de Google)" + extra
 
 
-def _zip_largos_drive(mot, fuente, flags, largos, carpeta, registro):
+def _zip_largos_drive(mot, fuente, flags, largos, huella, carpeta, registro):
     """Los nombres que no caben en el NAS: se bajan a una carpeta temporal y van en un ZIP (como en las carpetas)."""
+    if mot.largos_sin_cambios(carpeta, huella):
+        registro(f"Nombres largos sin cambios ({len(largos)} archivos): vale el ZIP que ya está en el NAS.")
+        return
     tmp = tempfile.mkdtemp(prefix="copias_largos_")
     try:
         lista, bajada = os.path.join(tmp, "lista.txt"), os.path.join(tmp, "bajada")
@@ -324,8 +345,11 @@ def _zip_largos_drive(mot, fuente, flags, largos, carpeta, registro):
             for f in fs:
                 p = os.path.join(raiz, f)
                 archivos.append((p, os.path.relpath(p, base).replace("\\", "/")))
+        faltan = len(set(largos)) - len(archivos)
         if archivos:
-            mot._guardar_largos(archivos, carpeta, _sello_nas())
+            # si falta algo, la huella no vale: la próxima vez se vuelve a intentar entero
+            incompleto = faltan > 0 or codigo_malo
+            mot._guardar_largos(archivos, carpeta, _sello_nas(), huella="incompleto" if incompleto else huella)
         faltan = len(set(largos)) - len(archivos)
         if faltan > 0 or codigo_malo:
             raise TareaError(f"{max(faltan, 0)} archivo(s) de nombre largo sin copiar"
