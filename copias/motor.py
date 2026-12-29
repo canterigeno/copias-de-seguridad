@@ -712,9 +712,9 @@ class Motor:
         return resumen
 
     # ---------------- restaurar ----------------
-    def listar_versiones(self, carpeta_centro):
+    def listar_versiones(self, carpeta_centro, con_error=False):
         """Devuelve las fechas de _versiones que contienen esa carpeta (más reciente primero).
-        Con carpeta vacía devuelve todas."""
+        Con carpeta vacía devuelve todas. Con con_error=True un fallo de rclone no se confunde con «no hay días»."""
         if not self.ruta_centro:
             self.conectar()
         carpeta = carpeta_centro.strip("/\\").replace("\\", "/")
@@ -724,6 +724,8 @@ class Motor:
         try:
             _, salida = self._rclone(args, permitir_codigos=(0, 3))
         except RuntimeError:
+            if con_error:
+                raise
             return []
         rutas = [l.strip("/") for l in salida.splitlines() if l.strip()]
         if carpeta:

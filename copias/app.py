@@ -2007,7 +2007,7 @@ class App:
 
             def h():
                 try:
-                    vs = self.motor.listar_versiones(carpeta)
+                    vs = self.motor.listar_versiones(carpeta, con_error=True)
                     self.raiz.after(0, lambda: poner(vs))
                 except Exception as e:
                     texto = f"No pude listar versiones: {e}"
