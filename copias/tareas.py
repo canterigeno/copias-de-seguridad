@@ -19,7 +19,10 @@ import datetime
 import json
 import os
 import re
+import shutil
+import tempfile
 
+import espejo
 import motor
 
 TIPOS_ORIGEN = ("carpeta", "drive")
@@ -187,6 +190,11 @@ def _sello():
     return datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
 
 
+def _sello_nas():
+    """En el NAS, el formato que leen la limpieza, el escalonado y el catálogo (sin microsegundos)."""
+    return datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
+
+
 def _comunes(tarea, simular):
     args = ["--color", "NEVER", "--retries", "3", "--low-level-retries", "10", "-v"]
     if simular:
@@ -267,21 +275,63 @@ def _a_nas(mot, tarea, destino, simular, registro):
         return "copiado" + (" y verificado" if r.get("verificado") else "")
     fuente, flags = _drive(o)
     largos = _nombres_largos_drive(mot, fuente, flags, tarea)
-    saltar = []
-    for x in largos:
-        saltar += ["--filter", "- /" + re.sub(r"([*?\[\]{}\\])", r"\\\1", x)]
-    args = ["copy", fuente, "centro:" + carpeta] + flags + saltar + _filtros(tarea) + _comunes(tarea, simular)
-    args += ["--backup-dir", f"centro:{motor.NOMBRE_VERSIONES}/{_sello()}/{carpeta}"]
-    mot._rclone(args, fase="copiando")
-    if not simular:
-        mot._rclone(["check", fuente, "centro:" + carpeta, "--one-way", "--size-only", "--color", "NEVER",
-                     "--drive-skip-gdocs"] + flags + saltar + _filtros(tarea), callado=True)
+    saltar, lista = [], None
     if largos:
-        for x in largos[:20]:
-            registro("  SIN COPIAR (nombre demasiado largo para el NAS): " + x)
-        raise TareaError(f"{len(largos)} archivo(s) sin copiar por nombre demasiado largo para el NAS. Para ellos: "
-                         "una tarea de Drive a una carpeta y otra, «después», de esa carpeta al NAS.")
-    return "ensayo (no se ha escrito nada)" if simular else "copiado; tamaños comprobados (sin documentos de Google)"
+        # v2.18.1: las exclusiones van en un FICHERO; como argumentos no caben en la orden de Windows (WinError 206)
+        fd, lista = tempfile.mkstemp(suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            for x in largos:
+                fh.write("- /" + re.sub(r"([*?\[\]{}\\])", r"\\\1", x) + "\n")
+        saltar = ["--filter-from", lista]
+    try:
+        args = ["copy", fuente, "centro:" + carpeta] + flags + saltar + _filtros(tarea) + _comunes(tarea, simular)
+        args += ["--backup-dir", f"centro:{motor.NOMBRE_VERSIONES}/{_sello_nas()}/{carpeta}"]
+        mot._rclone(args, fase="copiando")
+        if not simular:
+            mot._rclone(["check", fuente, "centro:" + carpeta, "--one-way", "--size-only", "--color", "NEVER",
+                         "--drive-skip-gdocs"] + flags + saltar + _filtros(tarea), callado=True)
+    finally:
+        if lista:
+            os.unlink(lista)
+    if simular:
+        extra = f"; {len(largos)} de nombre largo irían dentro de un ZIP" if largos else ""
+        return "ensayo (no se ha escrito nada)" + extra
+    if largos:
+        _zip_largos_drive(mot, fuente, flags, largos, carpeta, registro)
+    extra = f"; {len(largos)} de nombre largo dentro de un ZIP en _nombres_largos" if largos else ""
+    return "copiado; tamaños comprobados (sin documentos de Google)" + extra
+
+
+def _zip_largos_drive(mot, fuente, flags, largos, carpeta, registro):
+    """Los nombres que no caben en el NAS: se bajan a una carpeta temporal y van en un ZIP (como en las carpetas)."""
+    tmp = tempfile.mkdtemp(prefix="copias_largos_")
+    try:
+        lista, bajada = os.path.join(tmp, "lista.txt"), os.path.join(tmp, "bajada")
+        with open(lista, "w", encoding="utf-8") as fh:
+            fh.write("".join(x + "\n" for x in largos))
+        os.makedirs(bajada)
+        registro(f"{len(largos)} archivo(s) de nombre demasiado largo: se bajan para guardarlos en un ZIP…")
+        codigo_malo = None
+        try:
+            mot._rclone(["copy", fuente, bajada, "--files-from-raw", lista] + flags, fase="copiando")
+        except Exception as e:
+            if mot.cancelado:
+                raise
+            codigo_malo = e  # lo que sí haya bajado se guarda igual
+        base = espejo.largo(bajada)
+        archivos = []
+        for raiz, _d, fs in os.walk(base):
+            for f in fs:
+                p = os.path.join(raiz, f)
+                archivos.append((p, os.path.relpath(p, base).replace("\\", "/")))
+        if archivos:
+            mot._guardar_largos(archivos, carpeta, _sello_nas())
+        faltan = len(set(largos)) - len(archivos)
+        if faltan > 0 or codigo_malo:
+            raise TareaError(f"{max(faltan, 0)} archivo(s) de nombre largo sin copiar"
+                             + (f" ({codigo_malo})" if codigo_malo else ""))
+    finally:
+        shutil.rmtree(espejo.largo(tmp), ignore_errors=True)
 
 
 def texto_destino(d):
