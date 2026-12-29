@@ -19,6 +19,7 @@ import conexion
 import motor
 import navegador
 import tema
+import vistas
 
 
 def _unir(a, b):
@@ -129,7 +130,7 @@ class VerCopias(_Base):
         tema.boton(barra, "Barra de tiempo", "historial", command=self.barra_tiempo).pack(side="right")
         self.lbl_ruta = ttk.Label(barra, text="", style="Negrita.TLabel", wraplength=px(300), justify="left")
         self.lbl_ruta.pack(side="left", padx=px(12), fill="x", expand=True)
-        barra.bind("<Configure>", lambda e: self.lbl_ruta.config(wraplength=max(px(120), e.width - px(560))))
+        barra.bind("<Configure>", lambda e: self.lbl_ruta.config(wraplength=max(px(120), e.width - px(660))))
 
         marco = ttk.Frame(v, padding=(px(18), px(4)))
         marco.pack(fill="both", expand=True)
@@ -148,6 +149,10 @@ class VerCopias(_Base):
         self.arbol.bind("<Double-1>", lambda e: self.abrir())
         self.arbol.bind("<Return>", lambda e: self.abrir())
         self.arbol.bind("<<TreeviewSelect>>", lambda e: self._al_elegir())
+        # v2.17: iconos grandes, iconos pequeños, lista y detalles (se recuerda la elegida)
+        self.vistas = vistas.Vistas(marco, self.arbol, sb, self.abrir, vistas.vista_guardada(app.config), self._vista_elegida)
+        self.b_vista = vistas.menu_vista(barra, self.vistas)
+        self.b_vista.pack(side="right", padx=px(6), before=self.lbl_ruta)
 
         # el pie va en DOS renglones (botones y, debajo, lo que está pasando): así ni los botones ni el texto se cortan
         pie = ttk.Frame(v, padding=(px(18), px(8), px(18), px(12)))
@@ -176,6 +181,13 @@ class VerCopias(_Base):
     # ---------------- estado ----------------
     def estado(self, texto, tipo=""):
         self.lbl_estado.config(text=texto, style={"mal": "Aviso.TLabel", "bien": "Bien.TLabel"}.get(tipo, "Sub.TLabel"))
+
+    def _vista_elegida(self, vista):
+        self.app.config["vista_archivos"] = vista
+        try:
+            self.app.guardar_config()
+        except OSError as ex:
+            self.app.log(f"No se pudo recordar la vista: {ex}")
 
     def ruta_texto(self):
         partes = ["TrueNAS"]
@@ -296,6 +308,8 @@ class VerCopias(_Base):
     def _pintar(self, lista, error):
         self.arbol.delete(*self.arbol.get_children())
         self.elementos = {}
+        iconos, nombres = {}, {}
+        self.vistas.nueva_lista(iconos, nombres)  # vacía también la cuadrícula si hay error
         if error:
             self.estado(f"No se pudo leer: {error}", "mal")
             return
@@ -305,6 +319,8 @@ class VerCopias(_Base):
                 self.elementos[iid] = ("rec", n, ok)
                 self.arbol.insert("", "end", iid=iid, text=f"🗄  {n}" + ("" if ok else "   (reservado: no es para esta app)"),
                                   values=("", ""), tags=() if ok else ("gris",))
+                iconos[iid], nombres[iid] = "nube", n
+            self.vistas.nueva_lista(iconos, nombres)
             self.estado(f"{len(lista)} recursos del TrueNAS. Elige uno.")
             return
         copias = 0
@@ -326,6 +342,9 @@ class VerCopias(_Base):
                 tam = conexion.texto_tamano(e.tam)
             self.arbol.insert("", "end", iid=iid, text=f"{icono}  {e.nombre}{extra}", values=(tam, e.fecha),
                               tags=("gris",) if e.otra_clave else ())
+            nombres[iid] = e.nombre
+            iconos[iid] = {"🔓": "candado_abierto", "🔒": "candado", "🗝": "candado", "📁": "carpeta"}.get(icono, "archivo")
+        self.vistas.nueva_lista(iconos, nombres)
         if self.raiz_copia is None and copias:
             self.estado(f"{len(lista)} elementos · {copias} copia(s) que puedes abrir (🔓).")
         elif not lista:
@@ -338,6 +357,9 @@ class VerCopias(_Base):
         e = self.seleccionado()
         if isinstance(e, navegador.Elemento) and not e.dir and navegador.es_veracrypt(e.nombre):
             self.estado(navegador.MENSAJE_VERACRYPT, "mal")
+        elif e is not None and self.vistas.en_cuadricula:  # el nombre va recortado en la celda: aquí, entero
+            self.estado(e[1] if isinstance(e, tuple) else e.nombre + ("" if e.dir else f"  ·  {conexion.texto_tamano(e.tam)}"
+                                                                          f"  ·  {e.fecha}"))
 
     def seleccionado(self):
         sel = self.arbol.selection()

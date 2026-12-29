@@ -22,7 +22,7 @@ import sistema
 import tema
 import veracrypt
 
-VERSION = "2.16.1"
+VERSION = "2.17.0"
 CARPETA_PROGRAMA = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 # v2.14: la versión INSTALADA (instalador, en «Archivos de programa»,
 # donde no se puede escribir) lleva «instalada.txt» junto al .exe y guarda config.json en la carpeta de datos del
