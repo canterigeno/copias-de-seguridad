@@ -245,6 +245,8 @@ class Motor:
             "RCLONE_CONFIG_CENTRO_FILENAME_ENCRYPTION": "standard",
             "RCLONE_CONFIG_CENTRO_DIRECTORY_NAME_ENCRYPTION": "true",
         })
+        if self.crudo is None:   # v2.18: tareas solo entre carpetas, sin conectar con el NAS
+            env = {k: v for k, v in env.items() if not k.startswith("RCLONE_CONFIG_CENTRO")}
         return env
 
     def olvidar_clave(self):

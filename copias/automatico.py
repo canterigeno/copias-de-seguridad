@@ -185,13 +185,16 @@ def orden_programa():
     return pyw, f'"{app}" --automatico'
 
 
-def programar(hora="13:00", ejecutar=subprocess.run, periodo=None):
+def programar(hora="13:00", ejecutar=subprocess.run, periodo=None, nombre_windows=NOMBRE_TAREA, tarea=None):
+    """Sin «tarea»: la copia automática. v2.18: con «tarea», la primera de una cadena (lanza --tarea «nombre»)."""
     prog, args = orden_programa()
+    if tarea:
+        args = args.replace("--automatico", f'--tarea "{tarea}"')
     f = tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False, encoding="utf-16")
     f.write(xml_tarea(prog, args, hora, periodo))
     f.close()
     try:
-        r = ejecutar(["schtasks", "/create", "/f", "/tn", NOMBRE_TAREA, "/xml", f.name],
+        r = ejecutar(["schtasks", "/create", "/f", "/tn", nombre_windows, "/xml", f.name],
                      capture_output=True, text=True, creationflags=0x08000000)
         if getattr(r, "returncode", 0) != 0:
             raise OSError("Windows no dejó crear la tarea: " + (getattr(r, "stderr", "") or "").strip()[:200])
@@ -221,6 +224,6 @@ def programa_de_la_tarea(ejecutar=subprocess.run):
     return html.unescape(m.group(1)).strip().strip('"') or None
 
 
-def desprogramar(ejecutar=subprocess.run):
-    ejecutar(["schtasks", "/delete", "/f", "/tn", NOMBRE_TAREA], capture_output=True, text=True,
+def desprogramar(ejecutar=subprocess.run, nombre_windows=NOMBRE_TAREA):
+    ejecutar(["schtasks", "/delete", "/f", "/tn", nombre_windows], capture_output=True, text=True,
              creationflags=0x08000000)

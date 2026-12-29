@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 
@@ -22,7 +23,7 @@ import sistema
 import tema
 import veracrypt
 
-VERSION = "2.17.0"
+VERSION = "2.18.0"
 CARPETA_PROGRAMA = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 # v2.14: la versión INSTALADA (instalador, en «Archivos de programa»,
 # donde no se puede escribir) lleva «instalada.txt» junto al .exe y guarda config.json en la carpeta de datos del
@@ -854,8 +855,13 @@ class App:
         self.lbl_mas_2 = ttk.Label(self.tarjeta_mas, text="Entre discos, pen y carpetas, siempre con vista previa y sin "
                                    "borrar nada.", style="Sub.TLabel", wraplength=px(600), justify="left")
         self.lbl_mas_2.grid(row=2, column=1, sticky="w", padx=(px(12), 0))
+        self.b_tareas = tema.boton(self.tarjeta_mas, "Tareas programadas…", "refrescar", command=self.tareas_programadas)
+        self.b_tareas.grid(row=3, column=0, sticky="we", pady=px(2))
+        self.lbl_mas_3 = ttk.Label(self.tarjeta_mas, text="Carpetas o Google Drive a uno o dos destinos, con horario o "
+                                   "una detrás de otra.", style="Sub.TLabel", wraplength=px(600), justify="left")
+        self.lbl_mas_3.grid(row=3, column=1, sticky="w", padx=(px(12), 0))
         self.tarjeta_mas.columnconfigure(1, weight=1)
-        for lbl in (self.lbl_mas_1, self.lbl_mas_2):
+        for lbl in (self.lbl_mas_1, self.lbl_mas_2, self.lbl_mas_3):
             lbl._ancho_propio = lambda a: a - px(36 + 32 + 12) - self.b_locales.winfo_reqwidth()
         self._crear_detalles()
         self._pintar_flujos()
@@ -1830,6 +1836,11 @@ class App:
         self.ventana_locales = ventanas_locales.CopiasLocales(self)
         return self.ventana_locales
 
+    def tareas_programadas(self):
+        import ventanas_tareas
+        self.ventana_tareas = ventanas_tareas.Tareas(self)
+        return self.ventana_tareas
+
     def copiar_disco_t(self):
         """v2.7: la copia al disco de copias SOLO cuando el usuario la pide (este botón)."""
         import ventanas_locales
@@ -2301,6 +2312,58 @@ def ejecutar_automatico(registro=None):
         cerrojo.soltar()
 
 
+def ejecutar_tarea_programada(nombre, registro=None, espera_max=6 * 3600, dormir=time.sleep):
+    """v2.18: la lanza Windows con --tarea «nombre»: esa tarea y las que van después. Devuelve el código de salida."""
+    import tareas
+    config = cargar_config()
+    estado_dir = config.get("carpeta_estado") or boveda.carpeta_datos()
+    os.makedirs(estado_dir, exist_ok=True)
+
+    def reg(linea):
+        with open(os.path.join(estado_dir, "registro.txt"), "a", encoding="utf-8") as fh:
+            fh.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} [tarea] {linea}\n")
+        if registro:
+            registro(linea)
+    todas = tareas.lista(config)
+    t = tareas.buscar(todas, nombre)
+    if not t or not t.get("activa", True):
+        reg(f"La tarea «{nombre}» no existe o está desactivada: nada que hacer.")
+        return 2
+    cerrojo, esperado = Cerrojo(), 0
+    while not cerrojo.coger("tarea " + nombre):
+        if esperado >= espera_max:
+            reg(f"«{nombre}» no se lanza: sigue otra copia en marcha ({cerrojo.motivo}).")
+            sistema.aviso_windows("Tarea de copia sin hacer", f"«{nombre}»: había otra copia en marcha.")
+            return 3
+        dormir(60)
+        esperado += 60
+    try:
+        maestra, datos, usuario = "sin-nas", {}, ""
+        if tareas.usa_nas(todas, t["nombre"]):
+            maestra = automatico.leer_recordada()
+            if not maestra:
+                raise RuntimeError("Falta la contraseña de cifrado guardada en este PC (edita la tarea y guárdala).")
+            datos = boveda.abrir(maestra)
+            usuario = datos.get("centro_usuario") or (config.get("centro") or {}).get("usuario") or ""
+        mot = motor.Motor(config, maestra, registro=reg, contrasena_centro=datos.get("centro_smb"),
+                          usuario_centro=usuario)
+        res = tareas.ejecutar_cadena(mot, config, t["nombre"], reg,
+                                     estado=os.path.join(estado_dir, "tareas_estado.json"))
+        mot.olvidar_clave()
+        for linea in tareas.resumen(res).splitlines():
+            reg(linea)
+        mal = [r["nombre"] for r in res if not r["ok"]]
+        if mal:
+            sistema.aviso_windows("Error en una tarea de copia", ", ".join(mal)[:120])
+        return 1 if mal else 0
+    except Exception as e:
+        reg(f"ERROR en la tarea «{nombre}»: {e}")
+        sistema.aviso_windows("Error en una tarea de copia", str(e)[:120])
+        return 1
+    finally:
+        cerrojo.soltar()
+
+
 def apuntar_tarea_a_esta(registro=None):
     """v2.14: si esta es la versión INSTALADA y la copia automática apunta a OTRO .exe (la portable de antes),
     se vuelve a programar igual (mismo periodo y hora) pero con este programa. La contraseña guardada para la
@@ -2321,6 +2384,8 @@ def apuntar_tarea_a_esta(registro=None):
 def main():
     if "--automatico" in sys.argv:
         sys.exit(ejecutar_automatico())
+    if "--tarea" in sys.argv[:-1]:
+        sys.exit(ejecutar_tarea_programada(sys.argv[sys.argv.index("--tarea") + 1]))
     try:  # v2.14
         apuntar_tarea_a_esta()
     except Exception:
