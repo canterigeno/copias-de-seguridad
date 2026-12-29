@@ -1968,7 +1968,8 @@ class App:
         tema.ajustar_ventana(v, 620, 360, 480, 320)
         ttk.Label(v, text="¿De qué copia?").pack(anchor="w", padx=12, pady=(12, 0))
         var_t = tk.StringVar(value=trabajos[0]["nombre"])
-        ttk.Combobox(v, textvariable=var_t, values=[t["nombre"] for t in trabajos], state="readonly").pack(fill="x", padx=12)
+        combo_t = ttk.Combobox(v, textvariable=var_t, values=[t["nombre"] for t in trabajos], state="readonly")
+        combo_t.pack(fill="x", padx=12)
         ttk.Label(v, text="¿De qué día? (vacío = la copia más reciente)").pack(anchor="w", padx=12, pady=(10, 0))
         var_v = tk.StringVar(value="")
         combo_v = ttk.Combobox(v, textvariable=var_v, values=[""], state="readonly")
@@ -1977,11 +1978,30 @@ class App:
         var_r = tk.StringVar()
         ttk.Entry(v, textvariable=var_r).pack(fill="x", padx=12)
 
+        def carpeta_elegida():
+            t = next(x for x in trabajos if x["nombre"] == var_t.get())
+            return t.get("carpeta_centro", t["nombre"])
+
+        def otra_copia(_evento=None):  # los días son de cada copia: no vale el elegido para otra
+            var_v.set("")
+            combo_v.config(values=[""])
+
+        combo_t.bind("<<ComboboxSelected>>", otra_copia)
+
         def cargar_versiones():
+            nombre, carpeta = var_t.get(), carpeta_elegida()
+
+            def poner(vs):
+                if not v.winfo_exists() or var_t.get() != nombre:
+                    return
+                combo_v.config(values=[""] + vs)
+                if not vs:
+                    self.log(f"«{nombre}» no tiene días anteriores guardados: deja el día vacío para la copia más reciente.")
+
             def h():
                 try:
-                    vs = self.motor.listar_versiones("")
-                    self.raiz.after(0, lambda: combo_v.config(values=[""] + vs))
+                    vs = self.motor.listar_versiones(carpeta)
+                    self.raiz.after(0, lambda: poner(vs))
                 except Exception as e:
                     self.log(f"No pude listar versiones: {e}")
             threading.Thread(target=h, daemon=True).start()
@@ -1990,8 +2010,7 @@ class App:
             destino = filedialog.askdirectory(parent=v, title="¿Dónde lo dejo? (no se pisa nada que ya exista)")
             if not destino:
                 return
-            t = next(x for x in trabajos if x["nombre"] == var_t.get())
-            carpeta = t.get("carpeta_centro", t["nombre"])
+            carpeta = carpeta_elegida()
             v.destroy()
             self.en_hilo(lambda: self.log("Restaurado en " + self.motor.restaurar(carpeta, destino, var_v.get() or None, var_r.get())))
 

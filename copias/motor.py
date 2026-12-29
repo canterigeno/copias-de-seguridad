@@ -713,16 +713,23 @@ class Motor:
 
     # ---------------- restaurar ----------------
     def listar_versiones(self, carpeta_centro):
-        """Devuelve las fechas de _versiones que contienen esa carpeta (más reciente primero)."""
+        """Devuelve las fechas de _versiones que contienen esa carpeta (más reciente primero).
+        Con carpeta vacía devuelve todas."""
         if not self.ruta_centro:
             self.conectar()
+        carpeta = carpeta_centro.strip("/\\").replace("\\", "/")
+        args = ["lsf", f"centro:{NOMBRE_VERSIONES}", "--dirs-only", "-q"]
+        if carpeta:  # cada línea es «fecha/carpeta/...»: hay que bajar hasta la carpeta de esa copia
+            args += ["-R", "--max-depth", str(carpeta.count("/") + 2)]
         try:
-            _, salida = self._rclone(["lsf", f"centro:{NOMBRE_VERSIONES}", "--dirs-only", "-q"],
-                                     permitir_codigos=(0, 3))
+            _, salida = self._rclone(args, permitir_codigos=(0, 3))
         except RuntimeError:
             return []
-        fechas = sorted((l.strip("/") for l in salida.splitlines() if l.strip()), reverse=True)
-        return fechas
+        rutas = [l.strip("/") for l in salida.splitlines() if l.strip()]
+        if carpeta:
+            rutas = [r.split("/", 1)[0] for r in rutas
+                     if r.partition("/")[2].casefold() == carpeta.casefold()]
+        return sorted(set(rutas), reverse=True)
 
     def restaurar(self, carpeta_centro, destino_local, version=None, ruta_dentro=""):
         """Copia del TrueNAS a una carpeta local (nunca pisa: si existe, rclone no borra nada)."""
