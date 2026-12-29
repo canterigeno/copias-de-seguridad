@@ -1985,25 +1985,33 @@ class App:
         def otra_copia(_evento=None):  # los días son de cada copia: no vale el elegido para otra
             var_v.set("")
             combo_v.config(values=[""])
+            aviso.config(text="")
 
         combo_t.bind("<<ComboboxSelected>>", otra_copia)
 
         def cargar_versiones():
             nombre, carpeta = var_t.get(), carpeta_elegida()
+            aviso.config(text="")
 
             def poner(vs):
                 if not v.winfo_exists() or var_t.get() != nombre:
                     return
                 combo_v.config(values=[""] + vs)
                 if not vs:
-                    self.log(f"«{nombre}» no tiene días anteriores guardados: deja el día vacío para la copia más reciente.")
+                    avisar(f"«{nombre}» no tiene días anteriores guardados: deja el día vacío para la copia más reciente.")
+
+            def avisar(texto):  # en la ventana: el registro de la app queda detrás
+                self.log(texto)
+                if v.winfo_exists() and var_t.get() == nombre:
+                    aviso.config(text=texto)
 
             def h():
                 try:
                     vs = self.motor.listar_versiones(carpeta)
                     self.raiz.after(0, lambda: poner(vs))
                 except Exception as e:
-                    self.log(f"No pude listar versiones: {e}")
+                    texto = f"No pude listar versiones: {e}"
+                    self.raiz.after(0, lambda: avisar(texto))
             threading.Thread(target=h, daemon=True).start()
 
         def hacer():
@@ -2018,6 +2026,8 @@ class App:
         fila.pack(fill="x")
         ttk.Button(fila, text="Ver días disponibles", command=cargar_versiones).pack(side="left")
         ttk.Button(fila, text="Restaurar…", command=hacer).pack(side="right")
+        aviso = ttk.Label(v, wraplength=590, justify="left")
+        aviso.pack(anchor="w", padx=12)
 
     # ---------------- actualizar ----------------
     def actualizar_app(self):
