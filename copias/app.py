@@ -1963,7 +1963,7 @@ class App:
         if not trabajos:
             return
         v = tk.Toplevel(self.raiz)
-        v.title("Restaurar desde el TrueNAS")
+        v.title("Restaurar una copia")
         tema.fondo_tk(v)
         tema.ajustar_ventana(v, 620, 360, 480, 320)
         ttk.Label(v, text="¿De qué copia?").pack(anchor="w", padx=12, pady=(12, 0))
@@ -1978,8 +1978,11 @@ class App:
         var_r = tk.StringVar()
         ttk.Entry(v, textvariable=var_r).pack(fill="x", padx=12)
 
+        def elegido():
+            return next(x for x in trabajos if x["nombre"] == var_t.get())
+
         def carpeta_elegida():
-            t = next(x for x in trabajos if x["nombre"] == var_t.get())
+            t = elegido()
             return t.get("carpeta_centro", t["nombre"])
 
         def otra_copia(_evento=None):  # los días son de cada copia: no vale el elegido para otra
@@ -1990,7 +1993,7 @@ class App:
         combo_t.bind("<<ComboboxSelected>>", otra_copia)
 
         def cargar_versiones():
-            nombre, carpeta = var_t.get(), carpeta_elegida()
+            nombre, carpeta, local = var_t.get(), carpeta_elegida(), elegido().get("carpeta_local")
             aviso.config(text="")
 
             def poner(vs):
@@ -2007,7 +2010,8 @@ class App:
 
             def h():
                 try:
-                    vs = self.motor.listar_versiones(carpeta, con_error=True)
+                    vs = (tareas.versiones_carpeta(local) if local
+                          else self.motor.listar_versiones(carpeta, con_error=True))
                     self.raiz.after(0, lambda: poner(vs))
                 except Exception as e:
                     texto = f"No pude listar versiones: {e}"
@@ -2018,9 +2022,15 @@ class App:
             destino = filedialog.askdirectory(parent=v, title="¿Dónde lo dejo? (no se pisa nada que ya exista)")
             if not destino:
                 return
-            carpeta = carpeta_elegida()
+            carpeta, local = carpeta_elegida(), elegido().get("carpeta_local")
+            version, dentro = var_v.get() or None, var_r.get()
             v.destroy()
-            self.en_hilo(lambda: self.log("Restaurado en " + self.motor.restaurar(carpeta, destino, var_v.get() or None, var_r.get())))
+
+            def copiar():
+                hecho = (tareas.restaurar_carpeta(self.motor, local, destino, version, dentro) if local
+                         else self.motor.restaurar(carpeta, destino, version, dentro))
+                self.log("Restaurado en " + hecho)
+            self.en_hilo(copiar)
 
         fila = ttk.Frame(v, padding=12)
         fila.pack(fill="x")

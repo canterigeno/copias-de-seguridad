@@ -43,10 +43,47 @@ def lista(config):
 
 
 def restaurables(config):
-    """Las tareas con destino en el NAS, para «Restaurar»: [{"nombre", "carpeta_centro"}]."""
-    return [{"nombre": f"Tarea {t['nombre']}", "carpeta_centro": d["carpeta"].strip("\\/ ").replace("\\", "/")}
-            for t in lista(config) for d in t.get("destinos", [])
-            if d.get("tipo") == "nas" and (d.get("carpeta") or "").strip("\\/ ")]
+    """Las tareas para «Restaurar». Destino NAS: {"nombre", "carpeta_centro"}; destino en un disco o carpeta
+    (p. ej. Drive → D:): {"nombre", "carpeta_local"}."""
+    res = []
+    for t in lista(config):
+        for d in t.get("destinos", []):
+            if d.get("tipo") == "nas" and (d.get("carpeta") or "").strip("\\/ "):
+                res.append({"nombre": f"Tarea {t['nombre']}",
+                            "carpeta_centro": d["carpeta"].strip("\\/ ").replace("\\", "/")})
+            elif d.get("tipo") == "carpeta" and (d.get("ruta") or "").strip():
+                res.append({"nombre": f"Tarea {t['nombre']} (en {d['ruta']})", "carpeta_local": d["ruta"]})
+    return res
+
+
+def versiones_carpeta(ruta):
+    """Días anteriores guardados en un destino «carpeta», el más reciente primero."""
+    if not os.path.isdir(ruta):
+        raise TareaError(f"No encuentro {ruta}: ¿está conectado el disco?")
+    base = os.path.join(ruta, VERSIONES)
+    if not os.path.isdir(base):
+        return []
+    return sorted((n for n in os.listdir(base) if os.path.isdir(os.path.join(base, n))), reverse=True)
+
+
+def restaurar_carpeta(mot, ruta, destino_local, version=None, ruta_dentro=""):
+    """Copia de un destino «carpeta» a otra carpeta. No pisa nada de lo que ya haya allí."""
+    if not os.path.isdir(ruta):
+        raise TareaError(f"No encuentro {ruta}: ¿está conectado el disco?")
+    copia, destino = (os.path.normcase(os.path.realpath(p)) for p in (ruta, destino_local))
+    if destino == copia or destino.startswith(os.path.join(copia, "")):
+        raise TareaError("Elige una carpeta que esté fuera de la propia copia.")
+    origen = os.path.join(ruta, VERSIONES, version) if version else ruta
+    if ruta_dentro.strip("/\\"):
+        origen = os.path.join(origen, ruta_dentro.strip("/\\"))
+    if not os.path.exists(origen):
+        raise TareaError(f"En esa copia no está «{ruta_dentro or version}».")
+    args = ["copy", origen, destino_local, "--ignore-existing", "-v"]
+    if not version:
+        args += ["--filter", "- /" + VERSIONES + "/**"]
+    os.makedirs(destino_local, exist_ok=True)
+    mot._rclone(args, fase="Restaurando")
+    return destino_local
 
 
 def buscar(tareas, nombre):

@@ -741,7 +741,7 @@ class Motor:
         if ruta_dentro:
             origen += "/" + ruta_dentro.strip("/\\").replace("\\", "/")
         os.makedirs(destino_local, exist_ok=True)
-        self._rclone(["copy", origen, destino_local, "-v"], fase="Restaurando")
+        self._rclone(["copy", origen, destino_local, "--ignore-existing", "-v"], fase="Restaurando")
         return destino_local
 
     # ---------------- limpieza de versiones viejas ----------------
